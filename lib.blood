@@ -1,0 +1,51 @@
+namespace bloom
+
+/// A fixed-size, insert-only Bloom filter for byte keys.
+pub struct Filter {
+    priv bits: std.BitSet
+    priv bit_count: u64
+    priv probes: u64
+}
+
+/// Identifies the constructor argument outside its supported range.
+@derive(Copy)
+pub enum InvalidConfig {
+    BitCount
+    ProbeCount
+}
+
+/// Reserve 1..=std.BitSet.MAX_BITS bits and use 1..=min(64, bit_count) probes per key.
+pub fn Filter.new(bit_count: u64, probes: u64) -> Filter fails { InvalidConfig } {
+    if bit_count == 0 || bit_count > std.BitSet.MAX_BITS {
+        fail .BitCount
+    }
+    if probes == 0 || probes > 64 || probes > bit_count {
+        fail .ProbeCount
+    }
+    Filter { bits: std.BitSet.with_capacity(bit_count), bit_count, probes }
+}
+
+// Hash the key once, then replay the same SplitMix64 sequence on every lookup.
+priv fn positions(key: [u8]) -> std.rand.Rng {
+    std.rand.seeded(std.hash.xxh64(key, 0))
+}
+
+/// Set the key's bits. Inserting the same key again has no effect.
+pub fn Filter.insert(mut f: Filter, key: [u8]) {
+    let stream = positions(key)
+    for _ in 0..f.probes {
+        let index = stream.below(f.bit_count)
+        f.bits.set(index)
+    }
+}
+
+/// False means definitely absent. True includes possible false positives.
+pub fn Filter.might_contain(f: Filter, key: [u8]) -> bool {
+    let stream = positions(key)
+    for _ in 0..f.probes {
+        if !f.bits.get(stream.below(f.bit_count)) {
+            return false
+        }
+    }
+    true
+}

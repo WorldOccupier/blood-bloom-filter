@@ -1,0 +1,151 @@
+namespace bloom
+
+test "empty filter and repeated inserts" {
+    let f = Filter.new(1024, 7)?
+    assert !f.might_contain("pear")
+    f.insert("pear")
+    f.insert("pear")
+    assert f.might_contain("pear")
+    assert !f.might_contain("plum")
+}
+
+test "a one-bit filter demonstrates a false positive" {
+    let f = Filter.new(1, 1)?
+    assert !f.might_contain("a")
+    f.insert("a")
+    assert f.might_contain("b")
+}
+
+test "reject invalid sizes before allocation" {
+    assert (try Filter.new(0, 1)) is .Err(.BitCount)
+    assert (try Filter.new(std.BitSet.MAX_BITS + 1, 1)) is .Err(.BitCount)
+    assert (try Filter.new(100, 0)) is .Err(.ProbeCount)
+    assert (try Filter.new(100, 65)) is .Err(.ProbeCount)
+    assert (try Filter.new(3, 4)) is .Err(.ProbeCount)
+}
+
+test "empty, UTF-8 and binary keys share byte semantics" {
+    let f = Filter.new(1025, 5)?
+    let binary: Vec<u8> = [0, 255, 0, 42]
+    f.insert("")
+    f.insert("café")
+    f.insert(binary)
+    assert f.might_contain("")
+    assert f.might_contain(std.bytes.of_str("café"))
+    assert f.might_contain(binary)
+    assert !f.might_contain(binary[0..3])
+}
+
+test "inserts survive saturation across word boundaries" (seed: u64) {
+    let f = Filter.new(63 + seed % 4, 5)?
+    for i in 0..100 {
+        f.insert("item-$seed-$i")
+    }
+    for i in 0..100 {
+        assert f.might_contain("item-$seed-$i")
+    }
+}
+
+test "ten bits per key keeps false positives low on a fixed sample" {
+    let f = Filter.new(10_000, 7)?
+    for i in 0..1000 {
+        f.insert("key-$i")
+    }
+    for i in 0..1000 {
+        assert f.might_contain("key-$i")
+    }
+    let positives: u64 = 0
+    for i in 1000..11_000 {
+        if f.might_contain("key-$i") {
+            positives += 1
+        }
+    }
+    // A generous regression threshold, not a rate guaranteed for arbitrary inputs.
+    assert positives < 200
+}
+
+test "accept maximum legal sizes" {
+    assert (try Filter.new(std.BitSet.MAX_BITS, 1)).is_ok()
+    assert (try Filter.new(64, 64)).is_ok()
+}
+
+// Limit the budget to construction so assertion reporting can allocate normally.
+@budget(max_heap_allocs: 0)
+priv fn rejects_without_allocating(bit_count: u64, probes: u64) -> bool {
+    (try Filter.new(bit_count, probes)) is .Err(.ProbeCount)
+}
+
+test "invalid probes allocate nothing" {
+    assert rejects_without_allocating(10_000, 0)
+    assert rejects_without_allocating(10_000, 65)
+    assert rejects_without_allocating(3, 4)
+}
+
+test "duplicate leaves every bit unchanged" {
+    let f = Filter.new(1024, 7)?
+    f.insert("pear")
+    assert f.might_contain("pear")
+    let once = f.bits.to_vec()
+    f.insert("pear")
+    assert f.bits.to_vec() == once
+}
+
+test "one key uses requested probes on fixed collision-free examples" {
+    // The first seven positions for "pear" are distinct at this size.
+    for k in 1..=7 {
+        let f = Filter.new(10_000, k)?
+        f.insert("pear")
+        assert f.bits.count_ones() == k
+    }
+}
+
+test "all 65 positions reachable including final partial word" {
+    let f = Filter.new(65, 1)?
+    for i in 0..1024 {
+        f.insert("boundary-$i")
+    }
+    assert f.bits.count_ones() == 65
+}
+
+test "disjoint equal-width keys vary at either end" {
+    let f = Filter.new(10_000, 7)?
+    for i in 1000..2000 {
+        f.insert("A-constant-$i-a")
+    }
+    let positives: u64 = 0
+    for i in 1000..2000 {
+        if f.might_contain("B-constant-$i-a") { positives += 1 }
+        if f.might_contain("A-constant-$i-b") { positives += 1 }
+    }
+    // Use a 3% regression threshold on these 2,000 fixed queries.
+    assert positives < 60
+}
+
+test "distinct byte suffixes after non-ASCII prefix" {
+    let f = Filter.new(1025, 5)?
+    f.insert("café")
+    assert !f.might_contain("cafè")
+}
+
+test "sparse filter rejects absent keys before saturation" (seed: u64) {
+    let f = Filter.new(63 + seed % 4, 5)?
+    f.insert("item-$seed")
+    assert f.might_contain("item-$seed")
+    let positives: u64 = 0
+    for i in 0..100 {
+        if f.might_contain("absent-$seed-$i") { positives += 1 }
+    }
+    assert positives < 3
+}
+
+test "all seven bits must be checked" {
+    let f = Filter.new(10_000, 7)?
+    f.insert("pear")
+    let bits = f.bits.to_vec()
+    assert bits.len() == 7
+    for bit in bits {
+        f.bits.clear(bit)
+        assert !f.might_contain("pear")
+        f.bits.set(bit)
+    }
+}
