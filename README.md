@@ -44,3 +44,7 @@ Package { name: "demo", deps: [Dep { name: "bloom" }] }
 ```
 
 Run `blood run demo.main` from the workspace root. Success is silent. To test the library on its own, run `blood test`, `blood check`, and `blood lint` in this repository. Tested with Blood 0.0.21.
+
+## License
+
+[MIT License](LICENSE)
